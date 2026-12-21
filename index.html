@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>studs</title>
+<style>
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #000; color: #ddd; font: 15px system-ui, sans-serif; }
+canvas { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
+#told { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 14px; pointer-events: none; isolation: isolate; transition: opacity 300ms ease; background: radial-gradient(ellipse 70% 60% at 50% 45%, rgba(78, 161, 255, 0.16), transparent 70%), radial-gradient(ellipse 90% 80% at 50% 120%, rgba(120, 80, 255, 0.16), transparent 70%), linear-gradient(180deg, #10131c 0%, #07080c 100%); }
+#told::before { content: ""; position: absolute; inset: 0; z-index: -1; background-image: linear-gradient(rgba(255, 255, 255, 0.045) 1px, transparent 1px), linear-gradient(90deg, rgba(255, 255, 255, 0.045) 1px, transparent 1px); background-size: 32px 32px; background-position: center; mask-image: radial-gradient(ellipse 75% 70% at 50% 50%, #000 30%, transparent 80%); }
+#told.gone { opacity: 0; }
+#name { color: #fff; font-size: 22px; font-weight: 600; letter-spacing: 0.01em; text-transform: capitalize; text-shadow: 0 2px 12px rgba(0, 0, 0, 0.6); }
+#bar { position: relative; width: min(280px, 60vw); height: 6px; border-radius: 999px; overflow: hidden; background: rgba(255, 255, 255, 0.08); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06); }
+#filled { width: 0; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #4ea1ff, #8a7bff); box-shadow: 0 0 12px rgba(78, 161, 255, 0.6); transition: width 200ms ease-out; }
+#bar.busy::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent); transform: translateX(-100%); animation: sweep 1.2s ease-in-out infinite; }
+@keyframes sweep { to { transform: translateX(100%); } }
+#said { min-height: 1em; color: rgba(255, 255, 255, 0.55); font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; }
+#told.failed #said { max-width: 80vw; color: #ff8a80; font-size: 14px; letter-spacing: 0; text-align: center; text-transform: none; }
+@media (prefers-reduced-motion: reduce) { #bar.busy::after { animation: none; } #filled { transition: none; } #told { transition: none; } }
+</style>
+</head>
+<body>
+<canvas id="hemlock" tabindex="0"></canvas>
+<div id="told"><div id="name">studs</div><div id="bar"><div id="filled"></div></div><div id="said">Loading</div></div>
+<script type="module">
+const told = document.getElementById("told");
+const said = document.getElementById("said");
+const filled = document.getElementById("filled");
+const bar = document.getElementById("bar");
+let leaving = 0;
+function fail(words) {
+    clearTimeout(leaving);
+    told.classList.remove("gone");
+    told.classList.add("failed");
+    said.textContent = words;
+    bar.remove();
+    if (!told.isConnected) document.body.append(told);
+}
+let last = "";
+const spoken = console.error.bind(console);
+console.error = (...words) => {
+    last = words.map(String).join(" ");
+    spoken(...words);
+};
+addEventListener("error", (event) => fail("The game stopped: " + (last.replace(/^\[ERROR\] /, "") || event.message)));
+function asked(request) {
+    return new Promise((done, failed) => {
+        request.onsuccess = () => done(request.result);
+        request.onerror = () => failed(request.error);
+    });
+}
+async function kept() {
+    const opening = indexedDB.open("hemlock" + location.pathname, 1);
+    opening.onupgradeneeded = () => opening.result.createObjectStore("files");
+    const store = await asked(opening);
+    const reading = store.transaction("files").objectStore("files");
+    const [keys, values] = await Promise.all([asked(reading.getAllKeys()), asked(reading.getAll())]);
+    globalThis.hemlockStore = store;
+    globalThis.hemlockFiles = new Map(keys.map((key, at) => [key, values[at]]));
+}
+async function shelved() {
+    if (!globalThis.caches) return null;
+    try {
+        return await caches.open("hemlock" + location.pathname);
+    } catch (problem) {
+        return null;
+    }
+}
+async function listed() {
+    const answer = await fetch("./game.catalog", { cache: "no-cache" });
+    if (!answer.ok) {
+        throw new Error("game.catalog answered " + answer.status);
+    }
+    const text = await answer.text();
+    globalThis.hemlockCatalog = text;
+    return text.split("\n").map((line) => line.trim().split(/\s+/));
+}
+async function opened(shelf, name) {
+    const held = shelf && await shelf.match(name);
+    if (held) return held;
+    const answer = await fetch("./" + name);
+    if (!answer.ok) {
+        throw new Error(name + " answered " + answer.status);
+    }
+    if (!shelf) return answer;
+    const [stored, used] = answer.body.tee();
+    shelf.put(name, new Response(stored, { headers: answer.headers })).catch(() => {});
+    return new Response(used, { headers: answer.headers });
+}
+function counted(answer, count) {
+    const reader = answer.body.getReader();
+    return new ReadableStream({
+        async pull(control) {
+            const { done, value } = await reader.read();
+            if (done) {
+                control.close();
+            } else {
+                count(value.length);
+                control.enqueue(value);
+            }
+        },
+    });
+}
+async function drained(answer, count) {
+    const reader = answer.body.getReader();
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return;
+        count(value.length);
+    }
+}
+function crewed(module, named) {
+    const hands = [];
+    const waiting = [];
+    const done = new Map();
+    const keeps = new Map();
+    let turns = 0;
+    const most = Math.max(1, (navigator.hardwareConcurrency || 2) - 1);
+    const script = new URL("./" + named, location.href);
+    const source = `import init from "${script}"; self.onmessage = async (told) => { self.onmessage = null; await init({ module_or_path: told.data }); };`;
+    const address = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+    function landed(kind, ticket, fine, held) {
+        if (!done.has(kind)) done.set(kind, []);
+        done.get(kind).push([ticket, fine, held]);
+    }
+    function dealt() {
+        for (const hand of hands) {
+            if (!waiting.length) break;
+            if (!hand.ready || hand.job) continue;
+            clearTimeout(hand.rest);
+            const [job, moved, kept] = waiting.shift();
+            const keep = keeps.get(kept);
+            if (keep && hand.kept.get(kept) !== keep[2]) {
+                hand.kept.set(kept, keep[2]);
+                hand.worker.postMessage([kept, null, keep[1]]);
+            }
+            hand.job = job;
+            hand.worker.postMessage(job, moved);
+        }
+    }
+    function left(hand) {
+        hand.worker.terminate();
+        hands.splice(hands.indexOf(hand), 1);
+    }
+    function hired() {
+        const hand = { worker: new Worker(address, { type: "module" }), ready: false, job: null, rest: 0, kept: new Map() };
+        hand.worker.onmessage = (told) => {
+            if (told.data === "ready") {
+                hand.ready = true;
+            } else {
+                landed(...told.data);
+                hand.job = null;
+                hand.rest = setTimeout(() => left(hand), 20000);
+            }
+            dealt();
+        };
+        hand.worker.onerror = (problem) => {
+            if (hand.job) landed(hand.job[0], hand.job[1], false, "a page worker stopped: " + problem.message);
+            left(hand);
+            if (waiting.length && !hands.length) hired();
+        };
+        hand.worker.postMessage(module);
+        hands.push(hand);
+    }
+    globalThis.hemlockJob = (kind, ticket, parts, kept) => {
+        waiting.push([[kind, ticket, parts], parts.map((part) => part.buffer), kept]);
+        if (!hands.some((hand) => !hand.job) && hands.length < most) hired();
+        dealt();
+    };
+    globalThis.hemlockKeep = (kind, stamp, parts) => {
+        if ((keeps.get(kind) || [])[0] !== stamp) keeps.set(kind, [stamp, parts, ++turns]);
+    };
+    globalThis.hemlockTaken = (kind) => (done.get(kind) || [])[0];
+    globalThis.hemlockShift = (kind) => {
+        (done.get(kind) || []).shift();
+    };
+}
+if (!navigator.gpu) {
+    fail("This game needs a browser with WebGPU.");
+} else {
+    try {
+        const shelf = await shelved();
+        const lines = await listed();
+        const named = (kind) => lines.filter((words) => words[0] === kind);
+        const [script] = named("script");
+        const [module] = named("module");
+        if (!script || !module) {
+            throw new Error("game.catalog names no script or no module");
+        }
+        const bundles = named("bundle");
+        const starting = bundles.filter((words) => words[3] === "start");
+        const later = bundles.filter((words) => words[3] !== "start");
+        const whole = [module, ...starting].reduce((sum, words) => sum + Number(words[2]), 0);
+        let got = 0;
+        const count = (bytes) => {
+            got += bytes;
+            filled.style.width = Math.min(100, 100 * got / Math.max(1, whole)) + "%";
+            if (got >= whole) {
+                said.textContent = "Compiling";
+                bar.classList.add("busy");
+            }
+        };
+        const landed = new Map();
+        globalThis.hemlockBundles = landed;
+        const fetched = async (words, counting) => {
+            const answer = await opened(shelf, words[1]);
+            const bytes = await new Response(counted(answer, counting)).arrayBuffer();
+            landed.set(words[1], new Uint8Array(bytes));
+        };
+        const compiling = fetch("./" + module[1]).then((answer) => {
+            if (!answer.ok) {
+                throw new Error(module[1] + " answered " + answer.status);
+            }
+            drained(answer.clone(), count).catch((problem) => console.error(problem));
+            return WebAssembly.compileStreaming(answer);
+        });
+        await Promise.all([kept(), ...starting.map((words) => fetched(words, count))]);
+        const compiled = await compiling;
+        const start = await import("./" + script[1]);
+        crewed(compiled, script[1]);
+        if (shelf) {
+            const names = new Set(lines.map((words) => words[1]));
+            for (const request of await shelf.keys()) {
+                if (!names.has(new URL(request.url).pathname.split("/").pop())) shelf.delete(request);
+            }
+        }
+        for (const lane of [0, 1]) {
+            const turn = later.filter((_, at) => at % 2 === lane);
+            (async () => {
+                for (const words of turn) await fetched(words, () => {});
+            })().catch((problem) => console.error(problem));
+        }
+        let built = 0;
+        let waiting = 0;
+        globalThis.hemlockPreparing = (left, done) => {
+            if (done) {
+                told.classList.add("gone");
+                leaving = setTimeout(() => told.remove(), 300);
+                return;
+            }
+            built += Math.max(0, waiting - left);
+            waiting = left;
+            const whole = built + left;
+            said.textContent = `Preparing shader pipelines ${built} / ${whole}`;
+            bar.classList.remove("busy");
+            filled.style.width = (whole ? 100 * built / whole : 100) + "%";
+        };
+        document.getElementById("hemlock").focus();
+        await start.default({ module_or_path: compiled });
+    } catch (problem) {
+        fail("The game did not start: " + problem);
+        console.error(problem);
+    }
+}
+</script>
+</body>
+</html>
